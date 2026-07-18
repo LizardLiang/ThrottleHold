@@ -1,0 +1,76 @@
+# ThrottleHold configuration.
+#
+# Every timing/threshold used anywhere in the app lives here -- no timing
+# literals are hardcoded in source (tactical plan section 6, "Anything
+# needs a timing constant" row).
+#
+# This file ships with the package as the default. A per-user copy is
+# created at %APPDATA%/ThrottleHold/config.toml on first run; user edits
+# made through the GUI persist there and are merged over these defaults.
+
+[engine]
+# Tick loop interval: drain commands -> poll guards -> re-assert throttle
+# -> emit status snapshot. 0.05s (20Hz) is fast enough for guards to react
+# promptly without burning a core.
+tick_interval_s = 0.05
+# release_now() is the guaranteed-release backstop (atexit / Qt
+# aboutToQuit / closeEvent) and normally acquires the engine lock before
+# touching the backend, so it can never run concurrently with an
+# in-progress tick. But if the owner thread wedges *while holding that
+# lock* (e.g. a hung tick), an unbounded acquire here would turn the one
+# path that exists to prevent a stuck throttle into a guaranteed hang.
+# This bounds that acquire: if the lock isn't free within this many
+# seconds, release_now() forces backend.release()/close() anyway,
+# without the lock. Both are documented/tested idempotent, so a rare
+# race against a wedged tick is strictly safer than blocking forever on
+# the final backstop. A few multiples of tick_interval_s is plenty of
+# margin for a merely-slow tick without mistaking it for a real wedge.
+release_lock_timeout_s = 2.0
+
+[backend]
+# Default backend selected on first run, before any user config exists.
+# "vgamepad" is primary (see plan section 1, "why virtual gamepad is
+# primary"); "scancode" is the explicitly-labelled experimental fallback.
+default = "vgamepad"
+# Scancode emitted by the keyboard fallback backend. 0x11 is the
+# hardware scancode for W on a standard US keyboard layout.
+scancode_w = 0x11
+
+[guards]
+# Panic hotkey: pynput GlobalHotKeys spec string. Works while the game
+# has foreground focus and the GUI does not.
+panic_hotkey = "<ctrl>+<alt>+<space>"
+# Game window watchdog poll interval. Deliberately coarser than the
+# engine tick -- EnumWindows is not free and 0.5s is fast enough to
+# catch alt-F4 promptly.
+window_poll_interval_s = 0.5
+# Case-insensitive substring match against visible window titles used to
+# find the game window. Same convention/key as MapFinder's [capture]
+# window_title_substring.
+window_title_substring = "Forza Horizon"
+# Grace period after a hold starts during which the physical-input guard
+# cannot fire. Without this, the very click/keypress that starts the
+# hold would look like a physical takeover and stop it instantly.
+physical_grace_s = 2.0
+# Physical-gamepad detection polls XInputGetState across all 4 slots on
+# every engine tick; no separate interval needed since it's driven by
+# the engine tick_interval_s above.
+
+[gui]
+# How long the GUI waits for the engine's owner thread to join on
+# shutdown/restart before proceeding anyway (release_now() is idempotent
+# and is always called unconditionally afterward, so a timeout here is
+# safe -- it just bounds how long the window takes to close/restart).
+owner_thread_join_timeout_s = 2.0
+
+[session]
+# Last-used GUI selections, restored on next launch (spec: "Settings
+# persist across runs"). These are user state, not tuning thresholds --
+# kept in their own section so [backend]/[guards] above stay pure defaults.
+throttle_pct = 50
+backend = "vgamepad"
+guard_panic_enabled = true
+guard_window_enabled = true
+guard_physical_enabled = true
+always_on_top = true
+

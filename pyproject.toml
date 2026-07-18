@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "throttlehold"
+version = "0.1.0"
+description = "Standalone throttle-hold tool for unattended AFK farming in Forza Horizon 6."
+requires-python = ">=3.11"
+readme = "README.md"
+dependencies = [
+    # Pinned below 6.10 deliberately. On a venv created from Anaconda
+    # Python, PySide6 6.11.x loads Anaconda's older Qt6 DLLs from
+    # Library\bin (which is on PATH) instead of its own, and every
+    # QtWidgets import dies with:
+    #   ImportError: DLL load failed while importing QtWidgets:
+    #   The specified procedure could not be found.
+    # 6.9.2 is verified working on this machine, frozen and unfrozen.
+    # Before widening this, re-run build.ps1 -- its smoke test is what
+    # catches this class of failure.
+    "PySide6>=6.6,<6.10",
+    "vgamepad>=0.1.0; sys_platform == 'win32'",
+    "pywin32>=306; sys_platform == 'win32'",
+    "pynput>=1.7",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-qt>=4.4",
+]
+
+[project.scripts]
+throttlehold = "throttlehold.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
