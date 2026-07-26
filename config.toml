@@ -67,24 +67,82 @@ owner_thread_join_timeout_s = 2.0
 # OCR/navigation cadence and bounded failure handling. Automation always
 # releases the complete virtual controller when a stage times out.
 poll_interval_s = 0.05
-ocr_poll_interval_s = 0.5
+# Gate polling. A full-screen OCR of a busy menu costs ~0.9s on its
+# own, so polling faster than this mostly re-runs OCR rather than
+# finding the screen sooner.
+ocr_poll_interval_s = 0.3
 ocr_min_confidence = 0.45
 stage_timeout_s = 20.0
-button_pulse_s = 0.12
-menu_settle_s = 1.2
+# Per-press cadence. Measured live against the menu path this drives
+# (pause menu -> search results): 0.12/0.40 took 15.2s, 0.08/0.25 takes
+# 13.4s with 3/3 clean runs, and 0.06/0.15 fails outright -- the tab
+# presses stop registering, so the A press lands on the wrong tab. These
+# sit one step above that cliff, not on it.
+button_pulse_s = 0.08
+menu_settle_s = 0.25
 loading_fallback_s = 3.0
-typing_key_delay_s = 0.08
+# Backspaces sent before the share code to clear any earlier partial
+# search. Forza's text box does not honour Ctrl+A reliably, so the field is
+# cleared by repetition; the code is 9 digits, so this is comfortable
+# headroom without spending a second of every cycle on keystrokes.
+share_code_clear_presses = 12
+typing_key_delay_s = 0.04
 # Budget for "blueprint loaded -> timed countdown actually running". The
 # EventLab intro flyover is long and varies per attempt (measured 18-26s
 # live), so this is deliberately far looser than stage_timeout_s. It is a
 # ceiling, not a sleep: the gate proceeds the instant the countdown shows.
 event_start_timeout_s = 45.0
+# Closed-loop approach (profiles with approach_throttle set). The car rolls
+# at part throttle until the rendered frame stops changing, which is the
+# obstacle stopping it; these bound and calibrate that wait.
+#
+# Ceiling on the roll, not a sleep: the hold starts the instant contact is
+# seen. If contact is never seen the hold starts anyway, because an attempt
+# that spends its whole window rolling scores nothing at all -- measured
+# live, the car reaches the stone in 2-4s.
+approach_timeout_s = 4.0
+# The noise floor is measured per attempt from the quietest sample taken
+# while the car is known to be stationary (the settle stage), because it
+# depends on resolution, weather and time of day. Thresholds scale off it,
+# with absolute minimums so that a settle window polluted by the tail of
+# the intro camera move cannot slacken them: measured live, a stationary
+# car reads 0.04-0.25 and a rolling one 1.7-47, and a slack "stopped" gate
+# ends the roll while the car is still decelerating, short of the stone.
+motion_still_ratio = 1.5
+motion_still_floor = 0.35
+motion_move_ratio = 4.0
+motion_move_floor = 1.5
+# Consecutive stationary samples required to call it contact. More than one
+# because a single quiet frame happens mid-roll on low-contrast tarmac.
+motion_contact_samples = 5
 # Budget for the whole post-exit return to free roam: waiting out the
 # loading screen, then confirming the pause menu. Leaving an EventLab
 # challenge unloads the event and streams the open world back in, which
 # measures 20-40s live -- well past stage_timeout_s. This is a ceiling,
 # not a sleep: the gate proceeds the instant the pause menu is confirmed.
 free_roam_return_timeout_s = 90.0
+
+[motion]
+# Frame-to-frame motion sensing used by the closed-loop approach (see
+# motion.py). All bounds are fractions of the game's client rectangle.
+#
+# Only the bottom of the frame is grabbed, and the middle column is skipped:
+# the car body sits there and is static in the chase camera, so including it
+# would only dilute the signal. What is left is road either side of the car,
+# which is dominated by the car's own translation.
+downscale = 8
+ground_top = 0.55
+ground_bottom = 0.97
+ground_left_from = 0.03
+ground_left_to = 0.40
+ground_right_from = 0.63
+ground_right_to = 0.97
+# Band directly behind the car, where tyre smoke shows. Sampled as
+# brightness rather than difference; reported for diagnostics.
+plume_top = 0.72
+plume_bottom = 0.99
+plume_from = 0.36
+plume_to = 0.66
 
 [session]
 # Last-used GUI selections, restored on next launch (spec: "Settings
@@ -102,10 +160,3 @@ mode = "manual"
 # the app's own chrome -- the OCR tokens automation matches against the game
 # already cover both languages independently of this setting.
 language = "en"
-# Staged event start, tuned live from the GUI (Event start stages) and
-# applied on the next START. Seeded from the CR profile's own values; the
-# GUI is authoritative once automation runs. Stage 1 holds no input while
-# the car settles, stage 2 is throttle-only to roll onto the obstacle, and
-# the rest of the window is throttle + handbrake.
-settle_duration_s = 0.8
-roll_duration_s = 0.4

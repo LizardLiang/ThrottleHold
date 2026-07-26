@@ -310,7 +310,6 @@ def test_language_switch_relabels_the_live_window(window):
     assert win._start_stop_button.text() == "開始"
     assert win._always_on_top_checkbox.text() == "視窗置頂"
     assert win._panic_checkbox.text() == "緊急停止快速鍵"
-    assert win._stages_box.title() == "賽事起步階段"
     assert win._state_label.text().startswith("狀態：")
     assert win._mode_combo.itemText(win._mode_combo.findData("manual")) == "手動油門固定"
     # Backend availability text is rebuilt, not just re-cased: the ready/
@@ -379,3 +378,31 @@ def test_unknown_configured_language_starts_in_english(qtbot, cfg: Config, monke
 
     assert win._tr.language == "en"
     assert win._start_stop_button.text() == "START"
+
+
+def test_always_on_top_toggle_keeps_the_close_button(window):
+    """Regression: the app switched off its own window close button.
+
+    ``_apply_always_on_top`` reads the flags back and sets them again, which
+    looks like a no-op but is not. Qt gives a plain window its title-bar
+    buttons implicitly and ``windowFlags()`` reports only explicit hints, so
+    re-setting them makes Qt disable every button not in the set. On top of
+    that, PySide6's ``~Qt.WindowStaysOnTopHint`` is a mask truncated above
+    bit 24, so ``flags &= ~hint`` cleared WindowCloseButtonHint (0x08000000)
+    and every other high bit -- turning always-on-top off left a bare 0x1
+    window with no title-bar buttons at all.
+
+    This runs on startup while restoring the saved setting, so the X was
+    gone before the window was ever shown.
+    """
+    from PySide6.QtCore import Qt
+
+    for checked in (True, False, True, False):
+        window._apply_always_on_top(checked)
+        flags = window.windowFlags()
+        assert flags & Qt.WindowCloseButtonHint, (
+            f"close button lost with always_on_top={checked}"
+        )
+        # The hints that share the truncated range must survive too.
+        assert flags & Qt.WindowMinimizeButtonHint
+        assert bool(flags & Qt.WindowStaysOnTopHint) is checked

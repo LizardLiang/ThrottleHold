@@ -20,20 +20,22 @@ class AutomationProfile:
     run_duration_s: float
     throttle: float = 1.0
     handbrake: bool = False
-    # The CR challenge opens with an obstacle just ahead, and getting onto
-    # it takes three stages. Both durations below are only meaningful when
-    # ``handbrake`` is set, and both count inside ``run_duration_s`` rather
-    # than on top of it, so the timed window is still driven end to end.
-    #
+    # Left-stick deflection held for the whole run. Only the CR profile uses
+    # it, to lean the car into the barrier it is parked against.
+    steer: float = 0.0
     # Stage 1 -- no input at all, letting the car settle after the event
-    # drops it in. Driving before it is steady is what threw the approach
-    # off.
+    # drops it in. Counts inside ``run_duration_s`` rather than on top of
+    # it, so the timed window is still driven end to end.
     settle_duration_s: float = 0.0
-    # Stage 2 -- throttle only, to roll forward onto the obstacle. Raise it
-    # if the car stops short, lower it if it overshoots.
+    # Stage 2 -- throttle only, rolling the car forward. Used as the
+    # fixed-duration fallback when ``approach_throttle`` is unset or motion
+    # sensing is unavailable.
     roll_duration_s: float = 0.0
-    # Stage 3 is the rest of the window: throttle plus handbrake, holding
-    # the car on the obstacle.
+    # Stage 2, closed-loop form. When non-zero, the roll is driven at this
+    # throttle until the car is observed to stop against the obstacle
+    # rather than for a fixed number of seconds. Deliberately part
+    # throttle: the car has to *touch* the obstacle, not climb it.
+    approach_throttle: float = 0.0
     prerequisite: str = ""
 
 
@@ -43,19 +45,41 @@ PROFILES: dict[FarmMode, AutomationProfile] = {
         label="CR — 150,000",
         share_code="321498516",
         run_duration_s=30.0,
-        # Burnout throttle, applied once the handbrake engages. Spelled out
-        # rather than left to the dataclass default so both throttle levels
-        # are visible together.
+        # The glitch, as it actually works: roll forward until the front
+        # tyre *touches* the stone the car is parked in front of, then hold
+        # full throttle against the handbrake. That scores 1,300 skill
+        # points, and leaving the event banks 75,000 CR.
+        #
+        # Both halves matter and only the first was ever unreliable. The
+        # hold below is the canonical one. What used to break was the
+        # approach: a fixed roll duration cannot land on the stone, because
+        # the event drops the car in at a slightly different attitude every
+        # attempt. Too short and the car never reaches the stone; too long
+        # and it climbs over it and burns out on open road, which banks the
+        # opening 100 points and nothing more. Measured live, a fixed roll
+        # produced 0-1,575 points across attempts.
+        #
+        # ``approach_throttle`` replaces that with a closed loop: creep at
+        # part throttle and watch the rendered frame until the car stops
+        # moving, which is the stone stopping it. Part throttle also keeps
+        # the approach slow enough that touching the stone cannot turn into
+        # climbing it.
         throttle=1.0,
         handbrake=True,
         settle_duration_s=0.8,
+        approach_throttle=0.25,
+        # Fallback only, used when motion sensing is unavailable so the
+        # profile still behaves the way it did before the closed loop.
         roll_duration_s=0.4,
         prerequisite=(
             "1. Use Horizon Solo/offline and keep Forza visible in borderless-windowed mode.\n"
             "2. Set your desired difficulty/assists before starting; the app does not change them.\n"
-            "3. From free roam, open the pause menu and leave the World Map tile selected.\n"
-            "4. Keep Forza focused: the share code is typed on the keyboard and "
-            "is refused if another window has focus.\n"
+            "3. Just stay in free roam -- do not open the pause menu yourself. "
+            "Clicking START moves focus off Forza, which pauses the game and "
+            "leaves the World Map tile selected, which is the state START "
+            "expects.\n"
+            "4. The app takes focus back to Forza itself before typing the share "
+            "code, and refuses to type at all if it cannot.\n"
             "5. Do not enter the blueprint yourself. START searches for share code "
             "321 498 516, holds RT + A for the full 30-second window, then exits "
             "the event -- the payout is only credited on exit -- and re-enters."

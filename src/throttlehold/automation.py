@@ -58,6 +58,14 @@ class GuardLike(Protocol):
     def stop(self) -> None: ...
 
 
+class MotionSensorLike(Protocol):
+    """See :mod:`throttlehold.motion`. ``sample`` may return ``None``."""
+
+    def probe(self) -> tuple[bool, str]: ...
+    def reset(self) -> None: ...
+    def sample(self) -> object | None: ...
+
+
 class NumericTextInjector:
     """Type only digits and Enter through Win32 SendInput."""
 
@@ -65,13 +73,15 @@ class NumericTextInjector:
 
     _VK_BACK = 0x08
 
-    def type_share_code(self, digits: str, key_delay_s: float = 0.08) -> None:
+    def type_share_code(
+        self, digits: str, key_delay_s: float = 0.08, clear_presses: int = 20
+    ) -> None:
         if not digits.isdigit():
             raise ValueError("share code must contain digits only")
         user32 = ctypes.windll.user32  # type: ignore[attr-defined]
         # The field can retain an earlier partial search. Forza's text box
         # does not honor Ctrl+A reliably, so clear it with bounded Backspaces.
-        for _ in range(20):
+        for _ in range(clear_presses):
             user32.keybd_event(self._VK_BACK, 0, 0, 0)
             time.sleep(key_delay_s / 2)
             user32.keybd_event(self._VK_BACK, 0, 2, 0)
@@ -143,11 +153,24 @@ class AutomationEngine:
     # instant free roam goes live, which can leave it shut on an even
     # count. Gate MENU presses on this clearing first.
     _LOADING_TOKENS = ("載入中", "LOADING")
+    # Genuinely unrecoverable: no amount of button pressing gets past these,
+    # so they abort the run.
     _BLOCKING_TOKENS = (
         "此功能尚未解鎖",
         "FEATURE NOT UNLOCKED",
+    )
+    # Recoverable, and self-inflicted. Stopping automation unplugs the
+    # virtual pad, which makes Forza raise its controller-disconnected
+    # dialog; the pad is plugged straight back in when automation next
+    # starts, so by the time this is read the controller is present and the
+    # dialog just needs dismissing. Treating it as blocking meant every
+    # START after a STOP failed instantly on a dialog the app itself had
+    # caused.
+    _CONTROLLER_DIALOG_TOKENS = (
         "控制器已斷線",
         "CONTROLLER DISCONNECTED",
+        "請重新連接控制器",
+        "RECONNECT YOUR CONTROLLER",
     )
 
     def __init__(
@@ -160,7 +183,12 @@ class AutomationEngine:
         sleep: Callable[[float], None] = time.sleep,
         injector: NumericTextInjector | None = None,
         register_atexit: bool = True,
+        motion: "MotionSensorLike | None" = None,
     ):
+        # Optional on purpose: without it the staged start falls back to the
+        # profile's fixed roll duration, which is worse but still runs. A
+        # missing numpy/PIL must not stop the app farming.
+        self._motion = motion
         self._backend = backend
         self._guards = list(guards)
         self._recognizer = recognizer
@@ -301,13 +329,14 @@ class AutomationEngine:
             self._injector.type_share_code(
                 self._profile.share_code,
                 float(self._cfg.get("automation", "typing_key_delay_s")),
+                int(self._cfg.get("automation", "share_code_clear_presses")),
             )
-            # The underlying Search form remains OCR-visible while the code
-            # dialog fades out. Wait for the dialog itself to disappear so a
-            # Down press cannot be swallowed by that transition.
-            self._wait_until_absent(self._CODE_ENTRY_TOKENS, "share-code dialog")
-            self._wait_for(self._SEARCH_TOKENS, "filled challenge search")
-            self._wait_for((self._profile.share_code,), "visible filled share code")
+            # The trailing Enter in type_share_code closes the code dialog, so
+            # there is nothing to verify: with no retry path, an OCR check here
+            # could only turn a working run into a timeout. Just let the dialog
+            # finish fading so the Down press below is not swallowed by that
+            # transition.
+            self._sleep(float(self._cfg.get("automation", "loading_fallback_s")))
             self._pulse(GamepadButton.DPAD_DOWN)
             self._pulse(GamepadButton.A)
             self._wait_for(self._SEARCH_RESULTS_TOKENS, "challenge search results")
@@ -360,23 +389,28 @@ class AutomationEngine:
         assert self._profile is not None
         self._stage = AutomationStage.FARMING
         buttons = frozenset({GamepadButton.A}) if self._profile.handbrake else frozenset()
-        state = ControllerState(self._profile.throttle, buttons)
-        # The CR challenge opens with an obstacle just ahead, and getting
-        # onto it takes three stages in order:
+        state = ControllerState(
+            self._profile.throttle, buttons, steer=self._profile.steer
+        )
+        # Staged start, in order:
         #   1. no input, so the car settles after the event drops it in
-        #   2. throttle only, rolling it forward onto the obstacle
-        #   3. throttle + handbrake, holding it there for the rest
-        # Applying the handbrake before the car is on the obstacle pins it
-        # short, and an attempt that never gets on it fails outright.
+        #   2. throttle only, for profiles that must travel before scoring
+        #   3. the profile's full hold state for the rest of the window
+        # Driving before the car is steady is what threw the CR approach
+        # off, so stage 1 is never skipped for a profile that asks for it.
         #
-        # Profiles without a staged start (SP/XP) keep the original state
-        # throughout, unchanged.
-        staged = self._profile.handbrake and (
+        # This is gated on the stage durations alone. It used to also
+        # require ``handbrake``, which silently disabled the settle stage
+        # the moment the CR profile stopped using the handbrake -- exactly
+        # the profile the staging exists for.
+        staged = (
             self._profile.settle_duration_s > 0.0
             or self._profile.roll_duration_s > 0.0
         )
         settle_state = ControllerState()
-        roll_state = ControllerState(self._profile.throttle, frozenset())
+        roll_state = ControllerState(
+            self._profile.approach_throttle or self._profile.throttle, frozenset()
+        )
         # The intro is part of stage 1: holding throttle through it would
         # mean the car is still moving when the timed window opens.
         intro_state = settle_state if staged else state
@@ -393,6 +427,21 @@ class AutomationEngine:
         # than added to it, so the timed window is still driven end to end.
         settle_until = self._clock() + self._profile.settle_duration_s
         roll_until = settle_until + self._profile.roll_duration_s
+        # Closed-loop approach: roll until the frame stops changing (the
+        # obstacle stopping the car) instead of for a fixed duration. Falls
+        # back to roll_until when the profile does not ask for it or the
+        # sensor is unavailable.
+        closed_loop = self._motion is not None and self._profile.approach_throttle > 0.0
+        if closed_loop:
+            self._motion.reset()  # type: ignore[union-attr]
+            roll_until = settle_until + float(
+                self._cfg.get("automation", "approach_timeout_s")
+            )
+        floor_samples: list[float] = []
+        thresholds: tuple[float, float] | None = None
+        moved = False
+        still_run = 0
+        contact = False
         while self._clock() < deadline:
             reason = self._poll_guards()
             if reason:
@@ -401,8 +450,32 @@ class AutomationEngine:
             now = self._clock()
             if now < settle_until:
                 self._backend.apply_state(settle_state)
-            elif now < roll_until:
+                if closed_loop:
+                    # The car is known stationary here, so this is the only
+                    # part of the attempt that can calibrate the noise floor.
+                    ground = self._sample_ground()
+                    if ground is not None:
+                        floor_samples.append(ground)
+            elif not contact and now < roll_until:
                 self._backend.apply_state(roll_state)
+                if closed_loop:
+                    if thresholds is None:
+                        thresholds = self._motion_thresholds(floor_samples)
+                    ground = self._sample_ground()
+                    if ground is not None:
+                        still_th, move_th = thresholds
+                        if not moved:
+                            # Require the car to be seen moving before any
+                            # stillness counts, or the stationary frames at
+                            # the very start of the roll read as contact.
+                            moved = ground > move_th
+                        elif ground < still_th:
+                            still_run += 1
+                            contact = still_run >= int(
+                                self._cfg.get("automation", "motion_contact_samples")
+                            )
+                        else:
+                            still_run = 0
             else:
                 self._backend.apply_state(state)
             self._sleep(float(self._cfg.get("automation", "poll_interval_s")))
@@ -430,12 +503,56 @@ class AutomationEngine:
             # Deliberately no _cycle_count bump and no _exit_event: the
             # next cycle drives the retried attempt from the top.
             return
-        self._cycle_count += 1
         self._stage = AutomationStage.BANKING
         # Throttle stays released for the whole exit path on purpose: the
         # profile's hold set can include A, which would confirm dialogs.
         self._exit_event()
+        # Counted only once the event has actually been left. The payout is
+        # credited on exit, so a count bumped before _exit_event() reports
+        # cycles that earned nothing -- and anything watching the count to
+        # decide when it is safe to stop will cut the exit off part-way and
+        # forfeit the very payout it was waiting for.
+        self._cycle_count += 1
         self._navigate_to_event()
+
+    def _sample_ground(self) -> float | None:
+        """One motion reading, or ``None`` if there isn't a usable one.
+
+        A capture that fails mid-attempt must not end the attempt: the
+        fallback is simply that the roll runs to its timeout, which is the
+        behaviour the fixed-duration version had anyway.
+        """
+
+        if self._motion is None:
+            return None
+        try:
+            sample = self._motion.sample()
+        except Exception as exc:
+            self._last_error = f"motion sensing failed: {exc}"
+            return None
+        return None if sample is None else float(getattr(sample, "ground"))
+
+    def _motion_thresholds(self, floor_samples: list[float]) -> tuple[float, float]:
+        """Derive (still, moving) thresholds from the settle-stage samples.
+
+        The *quietest* sample is used rather than the mean or the maximum:
+        the settle window routinely catches the tail of the intro camera
+        move, and any statistic that includes it reads far above the real
+        noise floor. The absolute minimums below then stop a completely
+        polluted window from producing thresholds so slack that a
+        decelerating car counts as stopped.
+        """
+
+        floor = min(floor_samples) if floor_samples else 0.0
+        still = max(
+            floor * float(self._cfg.get("automation", "motion_still_ratio")),
+            float(self._cfg.get("automation", "motion_still_floor")),
+        )
+        move = max(
+            floor * float(self._cfg.get("automation", "motion_move_ratio")),
+            float(self._cfg.get("automation", "motion_move_floor")),
+        )
+        return still, move
 
     def _retry_failed_event(self) -> None:
         """Accept the failure screen's 再試一次 prompt and run the attempt again.
@@ -525,10 +642,7 @@ class AutomationEngine:
                 raise AutomationStopped(reason)
             self._backend.apply_state(state)
             self._last_observation = self._recognizer.observe()
-            if self._last_observation.contains_any(self._BLOCKING_TOKENS):
-                raise RuntimeError(
-                    f"Forza blocked automation: {self._last_observation.text[:160]}"
-                )
+            self._handle_blocking_dialogs()
             if (
                 self._last_observation.confidence >= minimum
                 and self._last_observation.contains_any(self._ACTIVE_RACE_TOKENS)
@@ -570,10 +684,7 @@ class AutomationEngine:
             if reason:
                 raise AutomationStopped(reason)
             self._last_observation = self._recognizer.observe()
-            if self._last_observation.contains_any(self._BLOCKING_TOKENS):
-                raise RuntimeError(
-                    f"Forza blocked automation: {self._last_observation.text[:160]}"
-                )
+            self._handle_blocking_dialogs()
             if (
                 self._last_observation.confidence >= minimum
                 and self._last_observation.contains_any(tokens)
@@ -612,10 +723,7 @@ class AutomationEngine:
             if reason:
                 raise AutomationStopped(reason)
             self._last_observation = self._recognizer.observe()
-            if self._last_observation.contains_any(self._BLOCKING_TOKENS):
-                raise RuntimeError(
-                    f"Forza blocked automation: {self._last_observation.text[:160]}"
-                )
+            self._handle_blocking_dialogs()
             if self._last_observation.confidence >= minimum and self._last_observation.contains_any(tokens):
                 return
             if self._clock() >= deadline:
@@ -644,10 +752,7 @@ class AutomationEngine:
             if reason:
                 raise AutomationStopped(reason)
             self._last_observation = self._recognizer.observe()
-            if self._last_observation.contains_any(self._BLOCKING_TOKENS):
-                raise RuntimeError(
-                    f"Forza blocked automation: {self._last_observation.text[:160]}"
-                )
+            self._handle_blocking_dialogs()
             if not self._last_observation.contains_any(tokens):
                 return
             if self._clock() >= deadline:
@@ -659,6 +764,23 @@ class AutomationEngine:
             self._sleep(float(self._cfg.get("automation", "loading_fallback_s")))
             return
         raise TimeoutError(f"OCR timeout waiting for {label} to close")
+
+    def _handle_blocking_dialogs(self) -> None:
+        """Abort on a hard block; dismiss the controller dialog and carry on.
+
+        Called from every observe loop. The two cases are deliberately not
+        treated alike: a locked feature is terminal, whereas the
+        controller-disconnected dialog is transient and usually self-
+        inflicted (see _CONTROLLER_DIALOG_TOKENS). Dismissing it costs one
+        button press; failing on it costs the whole run.
+        """
+
+        if self._last_observation.contains_any(self._BLOCKING_TOKENS):
+            raise RuntimeError(
+                f"Forza blocked automation: {self._last_observation.text[:160]}"
+            )
+        if self._last_observation.contains_any(self._CONTROLLER_DIALOG_TOKENS):
+            self._pulse(GamepadButton.A)
 
     def _pulse(self, button: GamepadButton) -> None:
         self._backend.apply_state(ControllerState(buttons=frozenset({button})))

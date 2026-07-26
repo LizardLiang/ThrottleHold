@@ -22,13 +22,11 @@ from __future__ import annotations
 
 import atexit
 import threading
-from dataclasses import replace
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QDoubleSpinBox,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -56,6 +54,7 @@ from throttlehold.guards.physical_input import (
     XInputCtypesSource,
 )
 from throttlehold.guards.window_watch import WindowWatchGuard
+from throttlehold.motion import WindowMotionSensor
 from throttlehold.i18n import Translator, available_languages
 from throttlehold.screen import WindowOcrRecognizer
 
@@ -221,28 +220,6 @@ class MainWindow(QMainWindow):
         throttle_row.addWidget(self._throttle_label)
         layout.addLayout(throttle_row)
 
-        # Live tuning for the staged event start. These are read at START,
-        # so the numbers can be dialled in between cycles without editing
-        # the profile or restarting the app.
-        self._stages_box = self._tr_groupbox("stages.title")
-        stages_layout = QVBoxLayout(self._stages_box)
-        self._settle_spin = self._build_stage_spin(
-            stages_layout,
-            "stages.settle",
-            float(self._cfg.get("session", "settle_duration_s")),
-            "settle_duration_s",
-        )
-        self._roll_spin = self._build_stage_spin(
-            stages_layout,
-            "stages.roll",
-            float(self._cfg.get("session", "roll_duration_s")),
-            "roll_duration_s",
-        )
-        self._stage_summary_label = QLabel("", self)
-        self._stage_summary_label.setStyleSheet("color: #666;")
-        stages_layout.addWidget(self._stage_summary_label)
-        layout.addWidget(self._stages_box)
-
         self._start_stop_button = QPushButton(self._tr("button.start"), self)
         self._start_stop_button.setStyleSheet(_STYLE_IDLE)
         self._start_stop_button.clicked.connect(self._on_start_stop_clicked)
@@ -329,7 +306,6 @@ class MainWindow(QMainWindow):
         if mode_idx >= 0:
             self._mode_combo.setCurrentIndex(mode_idx)
         self._on_mode_changed(self._mode_combo.currentIndex())
-        self._refresh_stage_summary()
         self._apply_always_on_top(self._always_on_top_checkbox.isChecked())
         self._update_slider_for_backend()
 
@@ -346,9 +322,6 @@ class MainWindow(QMainWindow):
         mode = self._mode_combo.currentData()
         self._save_session_value("mode", mode)
         self._refresh_prerequisite()
-        # Only the handbrake profiles have a staged start to tune.
-        staged = mode != "manual" and PROFILES[FarmMode(mode)].handbrake
-        self._stages_box.setVisible(staged)
         self._update_slider_for_backend()
 
     # ---------------------------------------------------------------- i18n
@@ -427,7 +400,6 @@ class MainWindow(QMainWindow):
             text = self._tr("mode.manual") if mode == "manual" else self._mode_label(mode)
             self._mode_combo.setItemText(index, text)
         self._refresh_prerequisite()
-        self._refresh_stage_summary()
         self._set_button_active(self._button_active)
         # Live values are re-rendered by the next _refresh_status tick; this
         # covers the idle case, where no tick will run to overwrite them.
@@ -456,43 +428,6 @@ class MainWindow(QMainWindow):
         self._button_active = active
         self._start_stop_button.setText(self._tr("button.stop" if active else "button.start"))
         self._start_stop_button.setStyleSheet(_STYLE_ACTIVE if active else _STYLE_IDLE)
-
-    def _build_stage_spin(
-        self, parent_layout, label_key: str, value: float, session_key: str
-    ) -> QDoubleSpinBox:
-        row = QHBoxLayout()
-        row.addWidget(self._tr_label(label_key))
-        spin = QDoubleSpinBox(self)
-        # Steps match the engine's poll tick: the stage boundaries are
-        # compared once per tick, so anything finer than that cannot be
-        # expressed and would only look like it applied.
-        step = float(self._cfg.get("automation", "poll_interval_s"))
-        spin.setRange(0.0, 10.0)
-        spin.setSingleStep(step)
-        spin.setDecimals(2)
-        spin.setSuffix(" s")
-        spin.setValue(value)
-        spin.valueChanged.connect(
-            lambda v, key=session_key: self._on_stage_changed(key, v)
-        )
-        row.addWidget(spin)
-        parent_layout.addLayout(row)
-        return spin
-
-    def _on_stage_changed(self, session_key: str, value: float) -> None:
-        self._save_session_value(session_key, value)
-        self._refresh_stage_summary()
-
-    def _refresh_stage_summary(self) -> None:
-        settle = self._settle_spin.value()
-        roll = self._roll_spin.value()
-        self._stage_summary_label.setText(
-            self._tr(
-                "stages.summary",
-                settle=f"{settle:.2f}",
-                handbrake=f"{settle + roll:.2f}",
-            )
-        )
 
     def _update_slider_for_backend(self) -> None:
         key = self._current_backend_key()
@@ -555,20 +490,27 @@ class MainWindow(QMainWindow):
             self._append_log("automation requires the vgamepad backend")
             return
         self._teardown_current_engine()
+        # The profile is used exactly as shipped. The stage durations used to
+        # be overridden from GUI spinboxes, which existed to hand-tune a
+        # fixed-duration roll onto the obstacle; the roll is closed-loop now,
+        # so there is nothing left to tune and a stale saved value could only
+        # do harm -- a saved settle of 0.0 silently removed the one window in
+        # which the motion sensor can calibrate against a stationary car.
         profile = PROFILES[FarmMode(self._mode_combo.currentData())]
-        # The GUI owns the stage timings once automation starts; the profile
-        # values are only the defaults the spinboxes were seeded with.
-        if profile.handbrake:
-            profile = replace(
-                profile,
-                settle_duration_s=self._settle_spin.value(),
-                roll_duration_s=self._roll_spin.value(),
-            )
+        # Motion sensing is best-effort: if its dependencies are missing the
+        # engine falls back to the profile's fixed roll duration rather than
+        # refusing to start, so a machine that can OCR can always still farm.
+        motion: WindowMotionSensor | None = WindowMotionSensor(self._cfg)
+        ok, reason = motion.probe()
+        if not ok:
+            self._append_log(f"closed-loop approach disabled: {reason}")
+            motion = None
         self._automation_engine = AutomationEngine(
             backend,
             self._build_enabled_guards(),
             WindowOcrRecognizer(self._cfg),
             self._cfg,
+            motion=motion,
         )
         self._stop_event = threading.Event()
         self._owner_thread = threading.Thread(
@@ -767,12 +709,26 @@ class MainWindow(QMainWindow):
         self._save_session_value("always_on_top", checked)
 
     def _apply_always_on_top(self, checked: bool) -> None:
-        flags = self.windowFlags()
+        # The close button has to be asked for explicitly. Qt gives a plain
+        # window its title-bar buttons implicitly, and windowFlags() reports
+        # only the hints that were set explicitly -- so reading the flags back
+        # and setting them again is not the no-op it looks like: the moment
+        # any button hint is set explicitly, Qt disables every button that is
+        # not in the set, and the implicit close button disappears. This runs
+        # on startup (restoring the saved setting), so the app was switching
+        # off its own X before the window was ever shown.
+        # Done in ints deliberately. In PySide6 ``~Qt.WindowStaysOnTopHint``
+        # is not a full complement -- it evaluates to 0x1fbffff, a mask that
+        # is truncated above bit 24 -- so ``flags &= ~hint`` also clears every
+        # higher bit, WindowCloseButtonHint (0x08000000) among them. Turning
+        # always-on-top off collapsed the flags to a bare 0x1 window with no
+        # title-bar buttons at all.
+        flags = int(self.windowFlags()) | int(Qt.WindowCloseButtonHint)
         if checked:
-            flags |= Qt.WindowStaysOnTopHint
+            flags |= int(Qt.WindowStaysOnTopHint)
         else:
-            flags &= ~Qt.WindowStaysOnTopHint
-        self.setWindowFlags(flags)
+            flags &= ~int(Qt.WindowStaysOnTopHint)
+        self.setWindowFlags(Qt.WindowType(flags))
         self.show()
 
     # ---------------------------------------------------- guaranteed release

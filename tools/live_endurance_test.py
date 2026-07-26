@@ -63,6 +63,11 @@ class PersistentRemoteBackend:
             {
                 "action": "state",
                 "throttle": state.throttle,
+                # Forwarded because ControllerState carries them now; a
+                # backend that silently dropped them would make a live test
+                # diverge from what the packaged vgamepad backend does.
+                "brake": state.brake,
+                "steer": state.steer,
                 "buttons": [BUTTON_NAMES[button] for button in state.buttons],
             }
         )

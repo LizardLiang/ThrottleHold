@@ -50,8 +50,28 @@ button_pulse_s = 0.12
 menu_settle_s = 0.45
 loading_fallback_s = 3.0
 typing_key_delay_s = 0.0
+share_code_clear_presses = 12
 event_start_timeout_s = 45.0
 free_roam_return_timeout_s = 90.0
+approach_timeout_s = 4.0
+motion_still_ratio = 1.5
+motion_still_floor = 0.35
+motion_move_ratio = 4.0
+motion_move_floor = 1.5
+motion_contact_samples = 5
+
+[motion]
+downscale = 8
+ground_top = 0.55
+ground_bottom = 0.97
+ground_left_from = 0.03
+ground_left_to = 0.40
+ground_right_from = 0.63
+ground_right_to = 0.97
+plume_top = 0.72
+plume_bottom = 0.99
+plume_from = 0.36
+plume_to = 0.66
 
 [session]
 throttle_pct = 50
@@ -62,8 +82,6 @@ guard_physical_enabled = true
 always_on_top = true
 mode = "manual"
 language = "en"
-settle_duration_s = 0.8
-roll_duration_s = 0.4
 """
 
 

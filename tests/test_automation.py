@@ -11,6 +11,7 @@ from throttlehold.automation import (
 from throttlehold.automation_profiles import FarmMode, PROFILES
 from throttlehold.backends.base import ControllerState, GamepadButton
 from throttlehold.backends.fake import FakeBackend
+from throttlehold.motion import MotionSample, ScriptedMotionSensor
 from throttlehold.screen import ScreenObservation, ScriptedRecognizer
 
 
@@ -18,7 +19,11 @@ def test_builtin_profiles_match_video_share_codes_and_inputs():
     assert PROFILES[FarmMode.CR].share_code == "321498516"
     assert PROFILES[FarmMode.CR].handbrake is True
     assert "Horizon Solo/offline" in PROFILES[FarmMode.CR].prerequisite
-    assert "World Map tile selected" in PROFILES[FarmMode.CR].prerequisite
+    # Losing focus to the app's own START button is what pauses the game and
+    # selects the World Map tile, so the prerequisite must tell the user to
+    # stay in free roam rather than to open the menu themselves.
+    assert "stay in free roam" in PROFILES[FarmMode.CR].prerequisite
+    assert "do not open the pause menu yourself" in PROFILES[FarmMode.CR].prerequisite
     assert "Do not enter the blueprint yourself" in PROFILES[FarmMode.CR].prerequisite
     assert PROFILES[FarmMode.SP].share_code == "122697651"
     assert PROFILES[FarmMode.SP].run_duration_s == 23.0
@@ -344,16 +349,15 @@ def test_pulse_until_seen_withholds_menu_press_when_loading_reappears_after_a_fa
 
 def test_pulse_until_seen_raises_on_blocking_tokens_like_wait_for(cfg, clock):
     """WARNING 3 parity: _wait_for and _hold_until_active raise RuntimeError
-    the instant _BLOCKING_TOKENS are read (e.g. controller disconnect), but
-    _pulse_until_seen used to poll guards without ever checking
-    _BLOCKING_TOKENS -- a disconnect mid-return burned up to the full
-    free_roam_return_timeout_s mashing MENU, then raised a misleading
-    TimeoutError instead of the real reason.
+    the instant _BLOCKING_TOKENS are read, but _pulse_until_seen used to poll
+    guards without ever checking them -- a hard block mid-return burned up to
+    the full free_roam_return_timeout_s mashing MENU, then raised a
+    misleading TimeoutError instead of the real reason.
     """
     backend = FakeBackend()
     backend.open()
-    disconnected = ScreenObservation("控制器已斷線 CONTROLLER DISCONNECTED", 0.95)
-    recognizer = ScriptedRecognizer([disconnected])
+    blocked = ScreenObservation("此功能尚未解鎖 FEATURE NOT UNLOCKED", 0.95)
+    recognizer = ScriptedRecognizer([blocked])
     engine = AutomationEngine(
         backend,
         [],
@@ -372,12 +376,12 @@ def test_wait_until_absent_raises_on_blocking_tokens(cfg, clock):
     """WARNING 3 parity: close the same _BLOCKING_TOKENS gap in
     _wait_until_absent, which previously only checked its own absence
     condition and could burn the full deadline (or silently fall through via
-    allow_timeout_fallback) during a controller disconnect.
+    allow_timeout_fallback) while a hard block sat on screen.
     """
     backend = FakeBackend()
     backend.open()
-    disconnected = ScreenObservation("控制器已斷線 CONTROLLER DISCONNECTED", 0.95)
-    recognizer = ScriptedRecognizer([disconnected])
+    blocked = ScreenObservation("此功能尚未解鎖 FEATURE NOT UNLOCKED", 0.95)
+    recognizer = ScriptedRecognizer([blocked])
     engine = AutomationEngine(
         backend,
         [],
@@ -390,6 +394,83 @@ def test_wait_until_absent_raises_on_blocking_tokens(cfg, clock):
 
     with pytest.raises(RuntimeError, match="Forza blocked automation"):
         engine._wait_until_absent(("target",), "target screen", timeout=10.0)
+
+
+_DISCONNECTED = ScreenObservation(
+    "控制器已斷線 請重新連接控制器 A 好", 0.95
+)
+
+
+def test_controller_disconnect_dialog_is_dismissed_rather_than_fatal(cfg, clock):
+    """Regression: STOP unplugs the virtual pad, so Forza raises its
+    controller-disconnected dialog -- and the next START read that dialog,
+    treated it as a hard block, and errored out instantly. The app was
+    failing on a dialog it had caused itself, and no amount of retrying
+    helped because nothing ever dismissed it.
+
+    The pad is plugged back in before this is ever read, so the dialog is
+    stale by definition: press A and carry on.
+    """
+    backend = FakeBackend()
+    backend.open()
+    target = ScreenObservation("target screen", 0.95)
+    recognizer = ScriptedRecognizer([_DISCONNECTED, target])
+    engine = AutomationEngine(
+        backend,
+        [],
+        recognizer,
+        cfg,
+        clock=clock,
+        sleep=lambda seconds: clock.advance(seconds),
+        register_atexit=False,
+    )
+    pressed: list[GamepadButton] = []
+    original = backend.apply_state
+
+    def spy(state: ControllerState) -> None:
+        pressed.extend(state.buttons)
+        original(state)
+
+    backend.apply_state = spy  # type: ignore[method-assign]
+
+    engine._wait_for(("target",), "target screen", timeout=10.0)
+    assert GamepadButton.A in pressed, "the dialog was never dismissed"
+
+
+def test_controller_disconnect_dialog_is_dismissed_in_every_observe_loop(cfg, clock):
+    """Same parity argument as the _BLOCKING_TOKENS tests above: a loop that
+    does not handle the dialog burns its whole deadline against a screen one
+    button press would have cleared."""
+    for name, call in (
+        ("_wait_until_absent", lambda e: e._wait_until_absent(
+            ("nothing-here",), "gone", timeout=5.0)),
+        ("_pulse_until_seen", lambda e: e._pulse_until_seen(
+            GamepadButton.MENU, ("target",), 5.0, "target screen")),
+    ):
+        backend = FakeBackend()
+        backend.open()
+        recognizer = ScriptedRecognizer(
+            [_DISCONNECTED, ScreenObservation("target screen", 0.95)]
+        )
+        engine = AutomationEngine(
+            backend,
+            [],
+            recognizer,
+            cfg,
+            clock=clock,
+            sleep=lambda seconds: clock.advance(seconds),
+            register_atexit=False,
+        )
+        pressed: list[GamepadButton] = []
+        original = backend.apply_state
+
+        def spy(state: ControllerState, _o=original, _p=pressed) -> None:
+            _p.extend(state.buttons)
+            _o(state)
+
+        backend.apply_state = spy  # type: ignore[method-assign]
+        call(engine)
+        assert GamepadButton.A in pressed, f"{name} did not dismiss the dialog"
 
 
 def test_exit_event_survives_a_long_free_roam_reload_without_pressing_menu_into_it(
@@ -506,11 +587,17 @@ def test_cycle_holds_throttle_briefly_before_engaging_the_handbrake(cfg, clock):
     # has had a chance to move, including through the pre-countdown intro.
     assert not timeline[0][1], "handbrake was applied before the car moved"
     burnout_start = next(t for t, braked, _ in timeline if braked)
-    # Throttle is the profile's throttle throughout -- both phases. The only
-    # thing that changes at the switch is the handbrake.
+    # The roll is deliberately PART throttle. Rolling at the burnout
+    # throttle drives the car over the obstacle instead of up against it,
+    # and a car past the obstacle banks the opening 100 skill points and
+    # nothing more -- measured live at 100 points against 1,300 for a
+    # correct approach.
     assert all(
-        throttle == profile.throttle for _, _, throttle in timeline
-    ), "throttle was not held at the profile value throughout"
+        throttle == profile.approach_throttle
+        for t, braked, throttle in timeline
+        if not braked
+    ), "the roll was not driven at the approach throttle"
+    assert profile.approach_throttle < profile.throttle
     # 2/ the wait lasts handbrake_delay_s of the timed window, measured from
     # the live countdown (_hold_until_active returns on the first scripted
     # observation here, so that is t=0).
@@ -524,6 +611,111 @@ def test_cycle_holds_throttle_briefly_before_engaging_the_handbrake(cfg, clock):
         for t, braked, throttle in timeline
         if t >= burnout_start
     )
+
+
+def _run_staged_cycle(cfg, clock, motion, stop_after: float):
+    """Drive one farming window and return (time, handbrake, throttle) rows."""
+
+    backend = FakeBackend()
+    backend.open()
+    profile = PROFILES[FarmMode.CR]
+    timeline: list[tuple[float, bool, float]] = []
+    original_apply_state = backend.apply_state
+
+    def spying_apply_state(state: ControllerState) -> None:
+        timeline.append((clock.now, GamepadButton.A in state.buttons, state.throttle))
+        original_apply_state(state)
+
+    backend.apply_state = spying_apply_state  # type: ignore[method-assign]
+    engine: AutomationEngine
+
+    def advancing_sleep(seconds: float) -> None:
+        clock.advance(seconds)
+        if clock.now >= stop_after:
+            engine.submit_stop("user")
+
+    engine = AutomationEngine(
+        backend,
+        [],
+        ScriptedRecognizer([_COUNTDOWN]),
+        cfg,
+        clock=clock,
+        sleep=advancing_sleep,
+        register_atexit=False,
+        motion=motion,
+    )
+    engine._profile = profile
+    engine._stage = AutomationStage.FARMING
+    engine._started_at = clock()
+    engine._run_cycle()
+    return profile, timeline
+
+
+def test_closed_loop_approach_engages_the_handbrake_as_soon_as_the_car_stops(cfg, clock):
+    """Regression: the roll used to run for a fixed duration.
+
+    The event drops the car in at a slightly different attitude every
+    attempt, so one fixed duration cannot land it on the obstacle: too
+    short and it stops short, too long and it climbs over and burns out on
+    open road. Here the car is scripted to stop early, and the hold must
+    start on that observation rather than at the approach timeout.
+    """
+    still = MotionSample(0.05, 60.0)
+    rolling = MotionSample(9.0, 60.0)
+    # Settle samples calibrate the floor; then the car rolls, then it is
+    # stopped by the obstacle well before approach_timeout_s.
+    samples = [still] * 40 + [rolling] * 10 + [still] * 200
+    motion = ScriptedMotionSensor(list(samples))
+    profile, timeline = _run_staged_cycle(cfg, clock, motion, stop_after=6.0)
+
+    braked = [t for t, brake, _ in timeline if brake]
+    assert braked, "the handbrake never engaged"
+    approach_timeout = float(cfg.get("automation", "approach_timeout_s"))
+    # Contact is seen ~0.75s into the roll (10 rolling samples plus the
+    # contact run at the 0.05s poll interval), so the hold must start well
+    # inside the timeout rather than falling through to it.
+    assert braked[0] < profile.settle_duration_s + approach_timeout
+    assert motion.resets == 1, "the previous attempt's frame was not discarded"
+
+
+def test_closed_loop_approach_falls_back_to_the_timeout_when_contact_is_never_seen(
+    cfg, clock
+):
+    """A car that never stops must still get the handbrake.
+
+    An attempt that spends its whole window rolling scores nothing, so a
+    missed contact has to degrade to the old fixed-duration behaviour
+    rather than roll until the timed window expires.
+    """
+    motion = ScriptedMotionSensor([MotionSample(9.0, 60.0)])
+    profile, timeline = _run_staged_cycle(cfg, clock, motion, stop_after=8.0)
+
+    braked = [t for t, brake, _ in timeline if brake]
+    assert braked, "the handbrake never engaged"
+    approach_timeout = float(cfg.get("automation", "approach_timeout_s"))
+    assert braked[0] == pytest.approx(
+        profile.settle_duration_s + approach_timeout, abs=0.1
+    )
+
+
+def test_motion_sensor_failure_does_not_abort_the_attempt(cfg, clock):
+    """A failed capture must cost the closed loop, not the run."""
+
+    class ExplodingSensor:
+        resets = 0
+
+        def probe(self):
+            return True, "boom"
+
+        def reset(self):
+            type(self).resets += 1
+
+        def sample(self):
+            raise RuntimeError("capture failed")
+
+    profile, timeline = _run_staged_cycle(cfg, clock, ExplodingSensor(), stop_after=8.0)
+    braked = [t for t, brake, _ in timeline if brake]
+    assert braked, "a broken sensor stopped the handbrake from ever engaging"
 
 
 # The live failure screen, verbatim. Note it still paints the challenge

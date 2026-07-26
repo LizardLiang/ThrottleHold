@@ -40,10 +40,19 @@ class GamepadButton(str, Enum):
 
 @dataclass(frozen=True)
 class ControllerState:
-    """Complete virtual-controller output for one engine tick."""
+    """Complete virtual-controller output for one engine tick.
+
+    ``brake`` and ``steer`` exist because the CR farming manoeuvre needs
+    them: the car has to be held against a concrete barrier with the wheels
+    spinning, which is a steering input, not a button. Both default to
+    neutral so every existing throttle-only caller is unaffected.
+    """
 
     throttle: float = 0.0
     buttons: frozenset[GamepadButton] = field(default_factory=frozenset)
+    brake: float = 0.0
+    # Left stick X. -1.0 is full left, +1.0 full right.
+    steer: float = 0.0
 
 
 @runtime_checkable

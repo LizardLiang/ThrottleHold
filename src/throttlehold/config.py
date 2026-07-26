@@ -24,6 +24,7 @@ import copy
 import os
 import sys
 import tempfile
+import time
 import warnings
 from pathlib import Path
 from typing import Any
@@ -60,6 +61,12 @@ def default_config_path() -> Path:
 
 
 DEFAULT_CONFIG_PATH = default_config_path()
+
+# Bounded retry for the atomic-save rename; see Config._replace_with_retry.
+# Short and few on purpose: this runs inside a Qt signal handler, so the
+# whole budget has to stay imperceptible during a slider drag.
+_SAVE_RETRY_ATTEMPTS = 5
+_SAVE_RETRY_INITIAL_DELAY_S = 0.02
 
 
 def user_config_path() -> Path:
@@ -208,7 +215,44 @@ class Config:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(contents)
-            os.replace(tmp_name, self._user_path)
+            self._replace_with_retry(tmp_name)
         except BaseException:
             Path(tmp_name).unlink(missing_ok=True)
             raise
+
+    def _replace_with_retry(self, tmp_name: str) -> None:
+        """``os.replace`` onto the user config, tolerating a transient lock.
+
+        On Windows the rename fails with ``PermissionError`` (WinError 5) if
+        anything holds the destination open even momentarily -- an
+        anti-virus or search indexer reacting to the file this call just
+        wrote is enough, and it is timing-dependent rather than reproducible.
+
+        This matters more than a lost write would suggest: ``save()`` is
+        called from Qt signal handlers on every slider drag and checkbox
+        toggle, so an exception here does not surface as a failed save, it
+        escapes into the Qt event loop.
+
+        Retry briefly, then give up with a warning. The file being saved is
+        UI state -- which backend was selected, the throttle level -- so
+        losing one write is a far better outcome than tearing down the
+        window, and the next change writes it again anyway.
+        """
+
+        delay = _SAVE_RETRY_INITIAL_DELAY_S
+        for attempt in range(_SAVE_RETRY_ATTEMPTS):
+            try:
+                os.replace(tmp_name, self._user_path)
+                return
+            except PermissionError:
+                if attempt == _SAVE_RETRY_ATTEMPTS - 1:
+                    break
+                time.sleep(delay)
+                delay *= 2
+        warnings.warn(
+            f"could not persist session settings to {self._user_path} "
+            "(the file was locked by another process); the change applies to "
+            "this run but was not saved",
+            stacklevel=3,
+        )
+        Path(tmp_name).unlink(missing_ok=True)

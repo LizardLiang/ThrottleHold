@@ -49,9 +49,11 @@ _EN: dict[str, str] = {
     "prerequisite.cr": (
         "1. Use Horizon Solo/offline and keep Forza visible in borderless-windowed mode.\n"
         "2. Set your desired difficulty/assists before starting; the app does not change them.\n"
-        "3. From free roam, open the pause menu and leave the World Map tile selected.\n"
-        "4. Keep Forza focused: the share code is typed on the keyboard and "
-        "is refused if another window has focus.\n"
+        "3. Just stay in free roam -- you do not need to open the pause menu. "
+        "Pressing START moves focus off Forza, which pauses the game and "
+        "selects the World Map tile for you.\n"
+        "4. The app takes focus back to Forza itself before typing the share "
+        "code, and refuses to type at all if it cannot.\n"
         "5. Do not enter the blueprint yourself. START searches for share code "
         "321 498 516, holds RT + A for the full 30-second window, then exits "
         "the event -- the payout is only credited on exit -- and re-enters."
@@ -59,10 +61,6 @@ _EN: dict[str, str] = {
     "prerequisite.sp": "Fully upgraded Subaru Impreza 22B STI; pause menu open on World Map.",
     "prerequisite.xp": "XP-perk car parked at the chosen Time Attack entrance; pause menu open.",
     "throttle.label": "Throttle:",
-    "stages.title": "Event start stages",
-    "stages.settle": "1. settle (no input):",
-    "stages.roll": "2. roll (throttle only):",
-    "stages.summary": "throttle at {settle}s, handbrake at {handbrake}s — applied on next START",
     "button.start": "START",
     "button.stop": "STOP",
     "status.title": "Status",
@@ -115,9 +113,9 @@ _ZH_TW: dict[str, str] = {
     "prerequisite.cr": (
         "1. 使用 Horizon Solo／離線模式，並讓 Forza 保持在無邊框視窗且畫面可見。\n"
         "2. 開始前先設定好難度與輔助；本程式不會更動這些設定。\n"
-        "3. 在自由探索中打開暫停選單，並停在「世界地圖」頁籤。\n"
-        "4. 讓 Forza 保持焦點：分享代碼是用鍵盤輸入的，"
-        "若焦點在其他視窗上會直接拒絕輸入。\n"
+        "3. 待在自由探索就好，不需要自己打開暫停選單。按下 START 時焦點會離開 "
+        "Forza，遊戲會自動暫停並停在「世界地圖」頁籤。\n"
+        "4. 輸入分享代碼前，本程式會自行把焦點切回 Forza；若切不過去就不會輸入。\n"
         "5. 請勿自行進入藍圖。按下 START 後會搜尋分享代碼 "
         "321 498 516，在整個 30 秒的計時視窗內按住 RT + A，接著退出賽事"
         "（獎勵只有在退出時才會入帳），然後重新進入。"
@@ -125,10 +123,6 @@ _ZH_TW: dict[str, str] = {
     "prerequisite.sp": "已完全改裝的 Subaru Impreza 22B STI；暫停選單停在世界地圖。",
     "prerequisite.xp": "駕駛帶 XP 技能的車輛停在選定的計時賽入口；暫停選單已開啟。",
     "throttle.label": "油門：",
-    "stages.title": "賽事起步階段",
-    "stages.settle": "1. 靜止（不輸入）：",
-    "stages.roll": "2. 滑行（只給油門）：",
-    "stages.summary": "{settle} 秒時給油門，{handbrake} 秒時拉手煞車 — 下次按 START 時套用",
     "button.start": "開始",
     "button.stop": "停止",
     "status.title": "狀態",

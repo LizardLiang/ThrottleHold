@@ -13,6 +13,64 @@ from typing import Protocol
 from throttlehold.config import Config
 
 
+_DPI_AWARENESS_SET = False
+
+
+def ensure_dpi_awareness() -> None:
+    """Opt this process into physical-pixel coordinates. Idempotent.
+
+    Without this, a process running under display scaling is handed
+    *logical* pixels by ``GetClientRect`` while ``ImageGrab`` returns
+    *physical* ones. On a 2560x1440 screen at 125% the client rect reads
+    2048x1152, so every capture silently grabs only the top-left 80% of the
+    game window -- the right and bottom fifths, including the credit
+    balance and parts of the HUD, are cropped away before OCR ever sees
+    them. The failure is invisible: the capture succeeds, it is just
+    missing the part of the screen the caller wanted.
+
+    Must run before anything measures a window. Safe to call repeatedly and
+    from any thread.
+
+    Each step below is checked by *return value*, not merely by "it did not
+    raise". ``SetProcessDpiAwarenessContext`` in particular returns FALSE
+    rather than raising when handed a badly marshalled handle, so treating
+    a completed call as success leaves the process still DPI-unaware while
+    looking like it succeeded.
+    """
+
+    import ctypes
+
+    global _DPI_AWARENESS_SET
+    if _DPI_AWARENESS_SET:
+        return
+
+    try:  # Per-monitor v2 (Win10 1703+). Returns BOOL; the argument is a
+        # HANDLE, so it must be widened explicitly or it is truncated to 32
+        # bits on 64-bit Python and rejected.
+        set_context = ctypes.windll.user32.SetProcessDpiAwarenessContext
+        set_context.restype = ctypes.c_bool
+        set_context.argtypes = [ctypes.c_void_p]
+        if set_context(ctypes.c_void_p(-4)):
+            _DPI_AWARENESS_SET = True
+            return
+    except Exception:
+        pass
+    try:  # Windows 8.1+: 2 == PROCESS_PER_MONITOR_DPI_AWARE. HRESULT, so
+        # S_OK is 0; E_ACCESSDENIED means awareness was already set by an
+        # earlier call or a manifest, which is equally fine.
+        result = ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        if result in (0, 0x80070005):
+            _DPI_AWARENESS_SET = True
+            return
+    except Exception:
+        pass
+    try:  # Vista+ system-wide awareness. BOOL; also FALSE if already set.
+        ctypes.windll.user32.SetProcessDPIAware()
+        _DPI_AWARENESS_SET = True
+    except Exception:
+        pass
+
+
 @dataclass(frozen=True)
 class ScreenObservation:
     text: str
@@ -73,6 +131,10 @@ class WindowOcrRecognizer:
         from PIL import ImageGrab
         from rapidocr import RapidOCR
 
+        # The rectangle read below is only correct in physical pixels; see
+        # ensure_dpi_awareness(). Under scaling, without this the right and
+        # bottom fifths of the frame never reach OCR.
+        ensure_dpi_awareness()
         hwnd = self._find_window()
         left, top = win32gui.ClientToScreen(hwnd, (0, 0))
         rect = win32gui.GetClientRect(hwnd)

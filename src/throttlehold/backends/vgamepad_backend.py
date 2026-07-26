@@ -96,6 +96,14 @@ class VgamepadBackend:
 
         scaled = int(round(clamp01(state.throttle) * 255))
         self._pad.right_trigger(value=scaled)
+        self._pad.left_trigger(value=int(round(clamp01(state.brake) * 255)))
+        # Written every tick, like the trigger and every button below: the
+        # state object is the complete output, so a state with no steering
+        # must actively re-centre the stick rather than inherit the previous
+        # tick's deflection.
+        self._pad.left_joystick_float(
+            x_value_float=max(-1.0, min(1.0, state.steer)), y_value_float=0.0
+        )
         self._pad.release_button(button=vg.XUSB_BUTTON.XUSB_GAMEPAD_A)
         self._pad.release_button(button=vg.XUSB_BUTTON.XUSB_GAMEPAD_B)
         self._pad.release_button(button=vg.XUSB_BUTTON.XUSB_GAMEPAD_X)
