@@ -10,6 +10,7 @@ alt-F4 promptly without wasting cycles on every 0.05s tick.
 
 from __future__ import annotations
 
+import os
 import time
 from typing import Callable, Protocol
 
@@ -25,8 +26,10 @@ class Win32WindowFinder:
 
     def any_window_matches(self, substring: str) -> bool:
         import win32gui
+        import win32process
 
         needle = substring.lower()
+        own_pid = os.getpid()
         found = False
 
         def _callback(hwnd, _extra):
@@ -34,6 +37,19 @@ class Win32WindowFinder:
             if found:
                 return True
             if win32gui.IsWindowVisible(hwnd):
+                # Skip windows owned by our own process before calling
+                # GetWindowText. For a same-process window, GetWindowText
+                # sends WM_GETTEXT and blocks until the owning thread
+                # pumps messages -- if that's our own Qt GUI thread and
+                # it happens to be blocked elsewhere (e.g. waiting on
+                # HoldEngine's lock), this call never returns and the
+                # engine's owner thread deadlocks against the GUI thread
+                # permanently. Our own window can never be the game
+                # window we're looking for, so skipping it is
+                # behaviour-preserving and removes the self-send entirely.
+                _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                if pid == own_pid:
+                    return True
                 title = win32gui.GetWindowText(hwnd)
                 if needle in title.lower():
                     found = True

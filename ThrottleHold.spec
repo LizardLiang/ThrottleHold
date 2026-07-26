@@ -3,7 +3,7 @@
 # Build with:  pyinstaller ThrottleHold.spec --noconfirm
 # or just run: .\build.ps1
 #
-# Two things here are load-bearing and easy to get wrong:
+# Three things here are load-bearing and easy to get wrong:
 #
 # 1. `collect_all("vgamepad")` -- vgamepad ships ViGEmClient.dll as package
 #    *data*, not as a Python extension module. PyInstaller's dependency
@@ -16,18 +16,22 @@
 # 2. config.toml is bundled as a data file and resolved at runtime by
 #    throttlehold.config.default_config_path(), which branches on
 #    sys.frozen. The app refuses to start without it.
+#
+# 3. `collect_all("rapidocr")` carries the OCR model files used by farming
+#    mode. Static import analysis alone does not include those model assets.
 
 import os
 
 from PyInstaller.utils.hooks import collect_all
 
 vgamepad_datas, vgamepad_binaries, vgamepad_hiddenimports = collect_all("vgamepad")
+rapidocr_datas, rapidocr_binaries, rapidocr_hiddenimports = collect_all("rapidocr")
 
 a = Analysis(
     ["src/throttlehold/__main__.py"],
     pathex=["src"],
-    binaries=vgamepad_binaries,
-    datas=[("config.toml", "."), *vgamepad_datas],
+    binaries=[*vgamepad_binaries, *rapidocr_binaries],
+    datas=[("config.toml", "."), *vgamepad_datas, *rapidocr_datas],
     hiddenimports=[
         # pynput resolves its platform backend dynamically at import
         # time, so the Windows implementations are invisible to static
@@ -38,6 +42,7 @@ a = Analysis(
         "win32gui",
         "win32process",
         *vgamepad_hiddenimports,
+        *rapidocr_hiddenimports,
     ],
     hookspath=[],
     runtime_hooks=[],
@@ -55,9 +60,7 @@ a = Analysis(
     excludes=[
         "tkinter",
         "matplotlib",
-        "numpy",
         "scipy",
-        "PIL",
     ],
     noarchive=False,
 )

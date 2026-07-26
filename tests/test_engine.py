@@ -407,6 +407,113 @@ def test_release_now_completes_and_still_releases_backend_when_lock_held_by_wedg
     assert backend.current_value == 0.0
 
 
+class BlockingGuard:
+    """Guard whose poll() blocks on a threading.Event until the test
+    releases it, simulating a guard mid-flight in blocking Win32 I/O
+    (e.g. window-watch's EnumWindows/GetWindowText) at the exact moment
+    tick()'s phase (b) is unlocked. Used to force the interleaving that
+    the tick() phase-split (see engine.py module docstring) exists to
+    make safe: a concurrent release_now() landing while poll() is still
+    in flight must not let poll()'s eventually-returned reason resurrect
+    the hold."""
+
+    name = "blocking-guard"
+
+    def __init__(self) -> None:
+        self.poll_started = threading.Event()
+        self.release_poll = threading.Event()
+        # Only the test's designated concurrent tick should block; the
+        # setup ticks that drive ARMED -> HOLDING must poll like a normal,
+        # instant guard (matching FakeGuard's default `next_reason=None`
+        # behavior) or they'd hang before the background thread even exists.
+        self.armed_to_block = False
+
+    def start(self) -> None:
+        pass
+
+    def poll(self) -> str | None:
+        if not self.armed_to_block:
+            return None
+        self.poll_started.set()
+        self.release_poll.wait(timeout=5)
+        return "guard reason"
+
+    def stop(self) -> None:
+        pass
+
+
+def test_concurrent_release_now_during_unlocked_guard_poll_is_not_resurrected(
+    cfg: Config, clock: FakeClock
+):
+    """Regression test for the tick() phase-split fix.
+
+    tick() drains commands and computes ``poll_needed`` under the lock,
+    then calls ``_poll_guards()`` (blocking Win32 I/O in real guards)
+    WITHOUT the lock held, then re-acquires the lock to apply the result
+    -- re-checking state first so a reason from a hold already ended by a
+    concurrent release_now() is discarded rather than resurrected
+    (engine.py module docstring; tick() lines ~206-220). This is the
+    single most safety-critical property in the file: this app's #1
+    documented risk is a stuck throttle, and a regression here would mean
+    a hold silently comes back to life, with the wheel re-armed, right
+    after the code path whose entire job is to guarantee release.
+
+    No existing test forces an interleaving across the unlock boundary --
+    every other test drives tick() synchronously on one thread. This test
+    runs tick() on a background thread, lets it block inside
+    _poll_guards(), calls release_now() from the main thread while that
+    poll is confirmed in flight, and only then lets the stale "guard
+    reason" resolve.
+    """
+
+    guard = BlockingGuard()
+    engine, backend = make_engine(cfg, clock, guards=[guard])
+    engine.submit_start(0.5)
+    engine.tick()
+    clock.advance(3.0)
+    engine.tick()  # HOLDING
+    assert backend.current_value == 0.5
+
+    guard.armed_to_block = True  # only the upcoming concurrent tick should block
+    tick_done = threading.Event()
+
+    def run_tick() -> None:
+        engine.tick()
+        tick_done.set()
+
+    tick_thread = threading.Thread(target=run_tick, daemon=True)
+    tick_thread.start()
+
+    assert guard.poll_started.wait(timeout=2), (
+        "tick() never reached the unlocked guard poll -- test setup is broken"
+    )
+
+    # tick() is now confirmed blocked inside the UNLOCKED _poll_guards()
+    # call. release_now() must be able to run concurrently without
+    # deadlocking, and must win: it releases and closes the backend and
+    # sets state to IDLE before the guard's stale reason ever surfaces.
+    engine.release_now()
+
+    guard.release_poll.set()  # let phase (b) return "guard reason" -- now stale
+    assert tick_done.wait(timeout=2), "tick() did not complete after guard poll unblocked"
+    tick_thread.join(timeout=2)
+
+    assert engine.state == State.IDLE
+    assert backend.current_value == 0.0  # backend stayed released
+
+    status = engine.status()
+    assert status.stop_reason == "shutdown"  # release_now()'s reason, not the stale "guard reason"
+
+    # The actual anti-resurrection assertion: no set_throttle call is
+    # allowed after the release -- a final value of 0.0 alone would not
+    # prove the throttle was never briefly re-armed in between.
+    release_index = backend.calls.index(("release", None))
+    calls_after_release = backend.calls[release_index + 1 :]
+    assert not any(call[0] == "set_throttle" for call in calls_after_release), (
+        f"backend was re-armed after release_now() released it: {calls_after_release}"
+    )
+
+
 def test_start_command_ignored_while_already_holding(cfg: Config, clock: FakeClock):
     engine, backend = make_engine(cfg, clock)
     engine.submit_start(0.5)

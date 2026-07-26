@@ -53,6 +53,41 @@ unattended AFK farming. Throttle only — no steering, brake, or handbrake in th
     (so the very click that starts the hold doesn't immediately stop it) and is built to ignore
     ThrottleHold's own virtual pad rather than mistake it for a takeover.
 
+## Screen-aware farming profiles
+
+The `vgamepad` backend also exposes three OCR-guided offline farming modes.
+They use the same virtual Xbox 360 controller and the same guaranteed-release
+and guard paths as manual hold:
+
+| Mode | Input | Required preparation |
+|---|---|---|
+| CR | EventLab `321 498 516`; RT + A/handbrake for the full 30s, then exit to bank | Horizon Solo/offline; set difficulty/assists first; from free roam, open the pause menu and leave the World Map tile selected. Keep Forza focused — the app types the share code. |
+| SP | EventLab `122 697 651`; RT; ~23s | Fully upgraded Subaru Impreza 22B STI; pause menu open on World Map |
+| XP | RT; ~40s | XP-perk car parked at a Time Attack entrance, then open pause menu |
+
+Automation is available only with `vgamepad`. It captures the visible Forza
+client area, recognizes Traditional Chinese or English UI markers, and stops
+instead of guessing when a required screen cannot be recognized. Run
+borderless-windowed with Forza visible and foreground. The scancode fallback
+remains manual-throttle-only.
+
+**A cycle exits the event; it does not restart in place.** The challenge payout
+is only credited when you leave the event, so each cycle runs the timed window,
+lets the clock expire, exits through the in-event pause menu, and re-enters.
+Restarting with B loops forever and banks nothing — cycle counts rise while the
+balance never moves.
+
+**The timed window is anchored to the live countdown**, not to when the cycle
+starts. The challenge title is painted on the intro card well before the clock
+starts, so anchoring to cycle start spends most of the scored window on the
+intro and leaves the car coasting through the rest.
+
+**Keep Forza focused.** Everything except the share code is driven through the
+virtual pad and needs no focus. The share code is typed on the keyboard, which
+Windows delivers to whichever window is focused — so automation waits for the
+game to hold focus and refuses rather than typing the code, its clearing
+backspaces and Enter into another window. It never steals focus itself.
+
 ## Safety design
 
 **Guaranteed release.** A stuck throttle in an unattended AFK session is the worst possible
@@ -89,7 +124,14 @@ throttlehold
 # or: python -m throttlehold
 ```
 
-Settings (throttle level, backend choice, panic hotkey, guard toggles) persist across runs in
+**Language** — the top dropdown switches the app's own labels between English and 繁體中文
+(Traditional Chinese) live, without restarting or losing the event log; the choice persists like
+any other setting. This is independent of the game's language: the OCR tokens automation matches
+against Forza's menus already cover both, so zh-TW UI and an English game (or vice versa) work
+fine. The event log stays English on purpose — it quotes engine stop reasons and backend
+exception text verbatim.
+
+Settings (throttle level, backend choice, panic hotkey, guard toggles, language) persist across runs in
 `%APPDATA%\ThrottleHold\config.toml`. All timing thresholds (tick interval, grace period, poll
 intervals) live in the shipped `config.toml` at the repo root — nothing is hardcoded in source.
 

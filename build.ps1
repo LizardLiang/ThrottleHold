@@ -12,10 +12,25 @@
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
+# NOTE: do not blanket-kill ThrottleHold processes here. The user runs this
+# app; a build must never terminate a running instance. If dist\ThrottleHold.exe
+# is locked, report it and stop -- the person at the keyboard decides whether to
+# close their app, not the build script.
+
 Write-Host "== Checking build dependencies ==" -ForegroundColor Cyan
 
 $missing = @()
-foreach ($mod in @("PySide6", "vgamepad", "pynput", "win32gui", "PyInstaller")) {
+foreach ($mod in @(
+    "PySide6",
+    "vgamepad",
+    "pynput",
+    "win32gui",
+    "PIL",
+    "numpy",
+    "rapidocr",
+    "onnxruntime",
+    "PyInstaller"
+)) {
     python -c "import importlib.util,sys; sys.exit(0 if importlib.util.find_spec('$mod') else 1)" 2>$null
     if ($LASTEXITCODE -ne 0) { $missing += $mod }
 }
@@ -30,6 +45,11 @@ if ($missing.Count -gt 0) {
         Write-Host ""
         Write-Host "Installing vgamepad also installs the ViGEmBus driver and will" -ForegroundColor Yellow
         Write-Host "raise a UAC prompt. That driver is needed to run the app at all." -ForegroundColor Yellow
+    }
+    if (($missing -contains "rapidocr") -or ($missing -contains "onnxruntime")) {
+        Write-Host ""
+        Write-Host "rapidocr and onnxruntime are required for screen-aware farming." -ForegroundColor Yellow
+        Write-Host "Their OCR models must be present when PyInstaller builds the exe." -ForegroundColor Yellow
     }
     Write-Host ""
     Write-Host "Fix:  pip install -e `".[dev]`" ; pip install pyinstaller" -ForegroundColor Green

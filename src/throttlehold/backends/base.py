@@ -10,7 +10,8 @@ probe() returns (False, reason). Do not auto-select the fallback.").
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from enum import Enum
 from typing import Protocol, runtime_checkable
 
 
@@ -20,6 +21,29 @@ class Availability:
 
     ok: bool
     reason: str
+
+
+class GamepadButton(str, Enum):
+    A = "a"
+    B = "b"
+    X = "x"
+    Y = "y"
+    DPAD_UP = "dpad_up"
+    DPAD_DOWN = "dpad_down"
+    DPAD_LEFT = "dpad_left"
+    DPAD_RIGHT = "dpad_right"
+    LEFT_SHOULDER = "left_shoulder"
+    RIGHT_SHOULDER = "right_shoulder"
+    MENU = "menu"
+    VIEW = "view"
+
+
+@dataclass(frozen=True)
+class ControllerState:
+    """Complete virtual-controller output for one engine tick."""
+
+    throttle: float = 0.0
+    buttons: frozenset[GamepadButton] = field(default_factory=frozenset)
 
 
 @runtime_checkable
@@ -40,12 +64,15 @@ class ThrottleBackend(Protocol):
     name: str
     requires_focus: bool
     supports_analog: bool
+    supports_automation: bool
 
     def probe(self) -> Availability: ...
 
     def open(self) -> None: ...
 
     def set_throttle(self, value: float) -> None: ...
+
+    def apply_state(self, state: ControllerState) -> None: ...
 
     def release(self) -> None:
         """Return the throttle to zero. Must be idempotent -- calling this

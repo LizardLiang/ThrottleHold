@@ -19,7 +19,7 @@ from __future__ import annotations
 import ctypes
 import sys
 
-from throttlehold.backends.base import Availability, clamp01
+from throttlehold.backends.base import Availability, ControllerState, clamp01
 from throttlehold.config import Config
 
 # ctypes SendInput constants (winuser.h).
@@ -93,6 +93,7 @@ class ScancodeBackend:
     name = "scancode"
     requires_focus = True
     supports_analog = False
+    supports_automation = False
 
     def __init__(self, cfg: Config):
         self._scancode = cfg.get("backend", "scancode_w")
@@ -122,6 +123,13 @@ class ScancodeBackend:
         elif not want_held and self._held:
             self._send_key(key_up=True)
             self._held = False
+
+    def apply_state(self, state: ControllerState) -> None:
+        if state.buttons:
+            raise RuntimeError(
+                "The keyboard scan-code backend does not support controller buttons."
+            )
+        self.set_throttle(state.throttle)
 
     def release(self) -> None:
         if self._held:

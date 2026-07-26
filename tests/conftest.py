@@ -38,6 +38,21 @@ window_poll_interval_s = 0.5
 window_title_substring = "Forza Horizon"
 physical_grace_s = 2.0
 
+[gui]
+owner_thread_join_timeout_s = 2.0
+
+[automation]
+poll_interval_s = 0.05
+ocr_poll_interval_s = 0.5
+ocr_min_confidence = 0.45
+stage_timeout_s = 20.0
+button_pulse_s = 0.12
+menu_settle_s = 0.45
+loading_fallback_s = 3.0
+typing_key_delay_s = 0.0
+event_start_timeout_s = 45.0
+free_roam_return_timeout_s = 90.0
+
 [session]
 throttle_pct = 50
 backend = "vgamepad"
@@ -45,6 +60,10 @@ guard_panic_enabled = true
 guard_window_enabled = true
 guard_physical_enabled = true
 always_on_top = true
+mode = "manual"
+language = "en"
+settle_duration_s = 0.8
+roll_duration_s = 0.4
 """
 
 

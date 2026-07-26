@@ -63,6 +63,29 @@ physical_grace_s = 2.0
 # safe -- it just bounds how long the window takes to close/restart).
 owner_thread_join_timeout_s = 2.0
 
+[automation]
+# OCR/navigation cadence and bounded failure handling. Automation always
+# releases the complete virtual controller when a stage times out.
+poll_interval_s = 0.05
+ocr_poll_interval_s = 0.5
+ocr_min_confidence = 0.45
+stage_timeout_s = 20.0
+button_pulse_s = 0.12
+menu_settle_s = 1.2
+loading_fallback_s = 3.0
+typing_key_delay_s = 0.08
+# Budget for "blueprint loaded -> timed countdown actually running". The
+# EventLab intro flyover is long and varies per attempt (measured 18-26s
+# live), so this is deliberately far looser than stage_timeout_s. It is a
+# ceiling, not a sleep: the gate proceeds the instant the countdown shows.
+event_start_timeout_s = 45.0
+# Budget for the whole post-exit return to free roam: waiting out the
+# loading screen, then confirming the pause menu. Leaving an EventLab
+# challenge unloads the event and streams the open world back in, which
+# measures 20-40s live -- well past stage_timeout_s. This is a ceiling,
+# not a sleep: the gate proceeds the instant the pause menu is confirmed.
+free_roam_return_timeout_s = 90.0
+
 [session]
 # Last-used GUI selections, restored on next launch (spec: "Settings
 # persist across runs"). These are user state, not tuning thresholds --
@@ -73,4 +96,16 @@ guard_panic_enabled = true
 guard_window_enabled = true
 guard_physical_enabled = true
 always_on_top = true
-
+mode = "manual"
+# GUI label language. "en" or "zh-TW" (see i18n.py); an unknown value falls
+# back to "en" rather than leaving the window unlabelled. This only affects
+# the app's own chrome -- the OCR tokens automation matches against the game
+# already cover both languages independently of this setting.
+language = "en"
+# Staged event start, tuned live from the GUI (Event start stages) and
+# applied on the next START. Seeded from the CR profile's own values; the
+# GUI is authoritative once automation runs. Stage 1 holds no input while
+# the car settles, stage 2 is throttle-only to roll onto the obstacle, and
+# the rest of the window is throttle + handbrake.
+settle_duration_s = 0.8
+roll_duration_s = 0.4

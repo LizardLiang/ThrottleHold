@@ -10,11 +10,25 @@ throttle" risk):
 * **Single owner thread touches the backend.** The GUI and guards never
   call backend methods directly; they submit commands (`start`, `stop`,
   `set_level`) through :attr:`HoldEngine.commands`, a `queue.Queue`
-  drained once per :meth:`tick`. Every method that touches the backend
-  (``tick`` and :meth:`release_now`) runs under the same lock, so even
+  drained once per :meth:`tick`. Every backend-touching step inside
+  :meth:`tick` (starting, reasserting throttle, releasing) runs under
+  ``self._lock`` -- the same lock :meth:`release_now` acquires -- so
+  those steps can never run concurrently with :meth:`release_now`, even
   though :meth:`release_now` can be invoked from a different thread
-  (``atexit``, Qt's ``aboutToQuit``), it can never run concurrently with
-  an in-progress tick.
+  (``atexit``, Qt's ``aboutToQuit``). The one part of ``tick`` that
+  deliberately runs *outside* the lock is guard polling
+  (:meth:`_poll_guards`): guards may perform blocking Win32 I/O (e.g.
+  ``EnumWindows``/``GetWindowText`` in the window-watch guard), and
+  holding ``_lock`` across that call would let a guard's I/O stall the
+  GUI thread's :meth:`status`, which takes the same lock on every
+  20Hz refresh tick -- a same-process ``GetWindowText`` needs the GUI
+  thread to pump messages to return, so blocking the GUI thread on
+  ``_lock`` while a guard sends it a ``WM_GETTEXT`` deadlocks both
+  threads permanently. Because polling runs unlocked, it can briefly
+  race a concurrent :meth:`release_now` from another thread; ``tick``
+  re-checks state after re-acquiring the lock before acting on a
+  guard's stop reason, so a reason from a hold that was already
+  released concurrently is discarded rather than resurrected.
 * **Guaranteed release on every exit path.** The production run loop
   (:meth:`run`) wraps its tick loop in ``try/finally`` calling
   :meth:`release_now`; :meth:`release_now` is also registered with
@@ -178,8 +192,25 @@ class HoldEngine:
             # engine's ARMED duration (``self._grace_s`` above) -- so it
             # structurally cannot fire before this engine would have
             # already advanced past ARMED anyway.
-            if self._state in _ACTIVE_STATES:
-                self._poll_guards()
+            poll_needed = self._state in _ACTIVE_STATES
+
+        # Deliberately outside `self._lock`: guard.poll() may perform
+        # blocking Win32 I/O (window-watch's EnumWindows/GetWindowText),
+        # and the GUI thread's status() blocks on this same lock at 20Hz
+        # -- holding the lock across a guard poll can deadlock the GUI
+        # thread against itself when a guard enumerates our own window.
+        # Only the owner thread calls tick(), so this is still a single
+        # unlocked step, not concurrent guard polling.
+        stop_reason = self._poll_guards() if poll_needed else None
+
+        with self._lock:
+            # Apply the poll result under the lock, re-checking state
+            # first: a concurrent release_now() (atexit / Qt
+            # aboutToQuit) could have already ended the hold while the
+            # poll above ran unlocked, in which case this stop reason is
+            # stale and must be discarded rather than resurrected.
+            if stop_reason is not None and self._state in _ACTIVE_STATES:
+                self._begin_releasing(stop_reason)
             if self._state in _ACTIVE_STATES:
                 self._reassert_throttle()
             # Not `elif`: `_reassert_throttle()` above can itself push the
@@ -240,15 +271,20 @@ class HoldEngine:
             if self._clock() - self._start_time >= self._grace_s:
                 self._state = State.HOLDING
 
-    def _poll_guards(self) -> None:
+    def _poll_guards(self) -> str | None:
+        """Poll each guard for a stop reason and return the first one
+        found (or None). Called from :meth:`tick` *without* ``self._lock``
+        held -- see the module docstring and the call site in
+        :meth:`tick` for why. Deliberately does not touch engine state
+        itself; the caller applies the result under the lock."""
         for guard in self._guards:
             try:
                 reason = guard.poll()
             except Exception as exc:
                 reason = f"guard error ({getattr(guard, 'name', 'unknown')}): {exc}"
             if reason:
-                self._begin_releasing(reason)
-                return
+                return reason
+        return None
 
     def _reassert_throttle(self) -> None:
         try:

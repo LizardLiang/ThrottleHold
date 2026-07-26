@@ -3,6 +3,9 @@ build/
 dist/
 *.spec.bak
 
+# Live-run capture output from tools/ (screenshots + OCR logs, megabytes per run)
+artifacts/
+
 # Virtual environments
 .venv/
 venv/

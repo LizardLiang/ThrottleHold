@@ -145,10 +145,23 @@ class Win32ForegroundSource:
         self._substring = window_title_substring.lower()
 
     def is_game_foreground(self) -> bool:
+        import os
+
         import win32gui
+        import win32process
 
         hwnd = win32gui.GetForegroundWindow()
         if not hwnd:
+            return False
+        # Skip GetWindowText for our own process's windows before calling
+        # it, same reasoning as Win32WindowFinder._callback in
+        # window_watch.py: for a same-process window, GetWindowText sends
+        # WM_GETTEXT and blocks until the owning (GUI) thread pumps
+        # messages, which can hang if that thread is itself blocked (e.g.
+        # on HoldEngine's lock). The game window can never be our own
+        # process, so skipping it here is behaviour-preserving.
+        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        if pid == os.getpid():
             return False
         title = win32gui.GetWindowText(hwnd)
         return self._substring in title.lower()
@@ -179,6 +192,17 @@ class PhysicalInputGuard:
         self._warning: str | None = None
         self._baseline_activity_time: float | None = None
         self._known_packet_numbers: dict[int, int | None] = {}
+        self._suppressed_until = 0.0
+
+    def suppress_for(self, seconds: float) -> None:
+        """Ignore our own short keyboard injection window.
+
+        Automation uses this only while entering a numeric EventLab share
+        code. Baselines are still refreshed so injected events cannot fire
+        immediately after suppression ends.
+        """
+
+        self._suppressed_until = max(self._suppressed_until, self._clock() + max(0.0, seconds))
 
     def set_own_slot_diff(self, before: frozenset[int], after: frozenset[int]) -> None:
         """Resolve which XInput slot is our own virtual pad from a
@@ -251,6 +275,13 @@ class PhysicalInputGuard:
             return None
 
         last_activity = self._activity_source.last_activity_time()
+        if self._clock() < self._suppressed_until:
+            self._baseline_activity_time = last_activity
+            self._known_packet_numbers = {
+                slot: self._xinput_source.packet_number(slot)
+                for slot in self._xinput_source.connected_slots()
+            }
+            return None
         if last_activity is not None and (
             self._baseline_activity_time is None or last_activity > self._baseline_activity_time
         ):
@@ -274,3 +305,4 @@ class PhysicalInputGuard:
         if stop_source is not None:
             stop_source()
         self._start_time = None
+        self._suppressed_until = 0.0

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import atexit
 
-from throttlehold.backends.base import Availability, clamp01
+from throttlehold.backends.base import Availability, ControllerState, GamepadButton, clamp01
 from throttlehold.guards.physical_input import XInputCtypesSource
 
 
@@ -27,6 +27,7 @@ class VgamepadBackend:
     name = "vgamepad"
     requires_focus = False
     supports_analog = True
+    supports_automation = True
 
     def __init__(self):
         self._pad = None
@@ -69,6 +70,8 @@ class VgamepadBackend:
         return Availability(True, "ready")
 
     def open(self) -> None:
+        if self._pad is not None:
+            return
         import vgamepad
 
         before = self._safe_connected_slots()
@@ -84,16 +87,49 @@ class VgamepadBackend:
             self._atexit_registered = True
 
     def set_throttle(self, value: float) -> None:
+        self.apply_state(ControllerState(throttle=value))
+
+    def apply_state(self, state: ControllerState) -> None:
         if self._pad is None:
             return
-        scaled = int(round(clamp01(value) * 255))
+        import vgamepad as vg
+
+        scaled = int(round(clamp01(state.throttle) * 255))
         self._pad.right_trigger(value=scaled)
+        self._pad.release_button(button=vg.XUSB_BUTTON.XUSB_GAMEPAD_A)
+        self._pad.release_button(button=vg.XUSB_BUTTON.XUSB_GAMEPAD_B)
+        self._pad.release_button(button=vg.XUSB_BUTTON.XUSB_GAMEPAD_X)
+        self._pad.release_button(button=vg.XUSB_BUTTON.XUSB_GAMEPAD_Y)
+        self._pad.release_button(button=vg.XUSB_BUTTON.XUSB_GAMEPAD_DPAD_UP)
+        self._pad.release_button(button=vg.XUSB_BUTTON.XUSB_GAMEPAD_DPAD_DOWN)
+        self._pad.release_button(button=vg.XUSB_BUTTON.XUSB_GAMEPAD_DPAD_LEFT)
+        self._pad.release_button(button=vg.XUSB_BUTTON.XUSB_GAMEPAD_DPAD_RIGHT)
+        self._pad.release_button(button=vg.XUSB_BUTTON.XUSB_GAMEPAD_LEFT_SHOULDER)
+        self._pad.release_button(button=vg.XUSB_BUTTON.XUSB_GAMEPAD_RIGHT_SHOULDER)
+        self._pad.release_button(button=vg.XUSB_BUTTON.XUSB_GAMEPAD_START)
+        self._pad.release_button(button=vg.XUSB_BUTTON.XUSB_GAMEPAD_BACK)
+        mapping = {
+            GamepadButton.A: vg.XUSB_BUTTON.XUSB_GAMEPAD_A,
+            GamepadButton.B: vg.XUSB_BUTTON.XUSB_GAMEPAD_B,
+            GamepadButton.X: vg.XUSB_BUTTON.XUSB_GAMEPAD_X,
+            GamepadButton.Y: vg.XUSB_BUTTON.XUSB_GAMEPAD_Y,
+            GamepadButton.DPAD_UP: vg.XUSB_BUTTON.XUSB_GAMEPAD_DPAD_UP,
+            GamepadButton.DPAD_DOWN: vg.XUSB_BUTTON.XUSB_GAMEPAD_DPAD_DOWN,
+            GamepadButton.DPAD_LEFT: vg.XUSB_BUTTON.XUSB_GAMEPAD_DPAD_LEFT,
+            GamepadButton.DPAD_RIGHT: vg.XUSB_BUTTON.XUSB_GAMEPAD_DPAD_RIGHT,
+            GamepadButton.LEFT_SHOULDER: vg.XUSB_BUTTON.XUSB_GAMEPAD_LEFT_SHOULDER,
+            GamepadButton.RIGHT_SHOULDER: vg.XUSB_BUTTON.XUSB_GAMEPAD_RIGHT_SHOULDER,
+            GamepadButton.MENU: vg.XUSB_BUTTON.XUSB_GAMEPAD_START,
+            GamepadButton.VIEW: vg.XUSB_BUTTON.XUSB_GAMEPAD_BACK,
+        }
+        for button in state.buttons:
+            self._pad.press_button(button=mapping[button])
         self._pad.update()
 
     def release(self) -> None:
         if self._pad is None:
             return
-        self._pad.right_trigger(value=0)
+        self._pad.reset()
         self._pad.update()
 
     def close(self) -> None:
